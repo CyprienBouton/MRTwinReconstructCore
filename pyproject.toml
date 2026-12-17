@@ -5,24 +5,45 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mrtwin-reconstruct-core"
 dynamic = ["version"]
-description = "Reconstruction core for Siemens twix raw MRI data (FFT, POCS partial Fourier, GRAPPA), used by the 3D Slicer extension MRTwixReconstruct."
+description = "Reconstruction core for Siemens twix raw MRI data (FFT, POCS partial Fourier, GRAPPA, compressed sensing; NUFFT and KWIC of Siemens radial scans; NUFFT, KWIC and inversion-recovery CS with the Pulseq sequence), used by the 3D Slicer extension MRTwixReconstruct."
 readme = "README.md"
-# 3D Slicer 5.8 ships Python 3.9.
-requires-python = ">=3.9"
+# 3D Slicer 5.8 ships Python 3.9. scipy < 1.14 (see below) has no wheels
+# beyond Python 3.12.
+requires-python = ">=3.9,<3.13"
 dependencies = [
     "numpy>=1.22",
     "torch>=1.12",          # torch.fft, Tensor.H (vendored ggrappa)
-    "scipy>=1.7",           # imported by the vendored ggrappa
+    # Imported by the vendored ggrappa. Below 1.14 because gt-twixtools 1.0.1
+    # (latest release) imports scipy.integrate.cumtrapz, removed in scipy 1.14.
+    "scipy>=1.7,<1.14",
     "tqdm>=4.60",           # progress bars of the vendored ggrappa
     "SimpleITK>=2.1",
     # Twix reader (import name `twixtools`, https://github.com/pehses/twixtools).
     # Needs twix_array.kspace_center_col/lin/par; tested with 1.0.1.
     "gt-twixtools>=1.0",
+    # CPU NUFFT (radial NUFFT and KWIC); 2.5.1 is the
+    # last release for Python 3.9 (3D Slicer 5.8).
+    "finufft>=2.5",
 ]
 
+[project.scripts]
+mrtwix-reconstruct = "MRTwinReconstructCoreLib.cli:main"
+
 [project.optional-dependencies]
+# Pulseq pipeline (sequencePath / --sequence): sequence loading, trajectory
+# gridding, NUFFT, KWIC and inversion-recovery CS.
+pulseq = [
+    "mrzero-reconstruct-core @ git+https://github.com/CyprienBouton/MRzeroReconstructCore.git",
+]
+# GPU NUFFT: Linux with a CUDA 12 driver and a CUDA build of PyTorch.
+cufinufft = [
+    "cufinufft>=2.5; platform_system == 'Linux'",
+]
 test = ["pytest>=7"]
+# matplotlib: --plot option of the CLI and the example script.
 examples = ["matplotlib>=3.5"]
+# Everything: pip install -e ".[all]"
+all = ["mrtwin-reconstruct-core[pulseq,test,examples]"]
 
 [project.urls]
 Source = "https://github.com/CyprienBouton/MRTwinReconstructCore"

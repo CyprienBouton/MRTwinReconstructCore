@@ -1,0 +1,272 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,backgroundcolor=\color{gray!8}}
+\setlist{itemsep=2pt,topsep=3pt}
+
+\title{Radial reconstruction of Siemens \texttt{.dat} files without a sequence file\\
+\large CBO\_BEAT 3D radial (double phyllotaxis) in \texttt{MRTwinReconstructCoreLib}}
+\date{16 December 2026}
+\author{}
+
+\begin{document}
+\maketitle
+
+\noindent This note explains how \texttt{MRTwinReconstructCoreLib} reconstructs a
+Siemens radial \texttt{.dat} file (NUFFT or KWIC) with no Pulseq \texttt{.seq}:
+what is read from the file, what is assumed, the equations of every step, how
+each assumption was checked on a real scan, and how to run it. The test scan
+is \texttt{meas\_MID00025\_FID09247\_CBO\_BEAT\_radial\_reg800.dat}
+(FREE.MAX 0.55\,T, T1MES phantom). The code is in
+\texttt{MRTwinReconstructCoreLib/radial.py}.
+
+\section{What the \texttt{.dat} contains, and what it does not}
+
+A twix file stores every readout with a header (MDH) and the full scanner
+protocol. For a radial scan, everything needed is there except the direction
+of each readout (spoke): the MDH only gives its \emph{number}.
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Item & Where in the \texttt{.dat} & Test scan \\
+\midrule
+Radial trajectory, 2D or 3D & \texttt{sKSpace.ucTrajectory}, \texttt{ucDimension} & 2 (radial), 4 (3D) \\
+Base resolution & \texttt{sKSpace.lBaseResolution} & 256 \\
+Readout oversampling $o_s$ & \texttt{Dicom.flReadoutOSFactor} & 2 (512 samples) \\
+Field of view & \texttt{sSliceArray.asSlice[0].dReadoutFOV} & 300\,mm \\
+Shots $S$, readouts per shot $L$ & \texttt{sFastImaging.lShots}, \texttt{lSegments} & 267, 33 \\
+Spoke number, shot & MDH counters \texttt{Lin}, \texttt{Seg} & 0--8810, 0--266 \\
+Sample at $k=0$ & MDH \texttt{CenterCol} & 256 \\
+Inversion preparation & \texttt{sPrepPulses.ucInversion} & 2 (non-selective) \\
+CBO\_BEAT trajectory choice & \texttt{sWipMemBlock.alFree[8]} & 4 = double phyllotaxis \\
+CBO\_BEAT reorder & \texttt{sWipMemBlock.alFree[7]} & 1 = interleaved + SI navigator \\
+\midrule
+\textbf{Direction of each spoke} & \textbf{not stored} & rebuilt (Section~\ref{sec:traj}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Assumptions}
+
+\begin{enumerate}[label=\textbf{A\arabic*}]
+\item The spoke directions follow the CBO\_BEAT rule selected by
+  \texttt{alFree[8]} (here 4, \texttt{DoublePhyllotaxis}) and
+  \texttt{alFree[7]} (here 1, \texttt{InterleavedSI}), as coded in
+  \texttt{BEAT\_PhyllotaxisRadialTraj3D.h} and \texttt{BeatBase.cpp}
+  (source tree \texttt{C:\textbackslash MIDEA\textbackslash NXVA61A\_397365\textbackslash src\textbackslash MrImaging\textbackslash seq\textbackslash CBO\_BEAT\_radial}).
+  \emph{The code does not yet read \texttt{alFree[7..8]}: it always applies
+  this rule to 3D radial scans.}
+\item One \emph{frame} of the trajectory code is one shot (\texttt{Seg}), and
+  the trajectory index is the \texttt{Lin} counter, which equals the
+  acquisition order.
+\item The first readout of every shot is a superior--inferior self-navigation
+  readout (polar angle 0); it is not used for the image.
+\item $k=0$ is at sample \texttt{CenterCol}; samples are equally spaced by
+  $1/(o_s\,\mathrm{FOV})$; the FOV is isotropic (readout FOV on every axis).
+\item No gradient-delay correction and no motion correction.
+\item The inversion-recovery sign can be described by one sign per position in
+  the shot (approximation, Section~\ref{sec:ir}).
+\end{enumerate}
+
+\section{Reconstruction, step by step}
+
+\subsection{Read the spokes}
+All imaging readouts (MDH flag \texttt{is\_image\_scan}) are stacked in
+acquisition order: $s_{i,c}(m)$, spoke $i=0\ldots S L-1$, coil $c$, sample
+$m=0\ldots 511$. Shot $k=\texttt{Seg}$ and position in the shot $j=0\ldots L-1$
+(order of acquisition within the shot) are kept for every spoke.
+
+\subsection{Spoke directions: double phyllotaxis}\label{sec:traj}
+With $S$ shots of $L$ readouts, readout $j=0$ is the navigator, and the
+$N = S\,(L-1)$ imaging readouts are numbered position-major (every shot sweeps
+the whole sphere):
+\begin{equation}
+  n = (j-1)\,S + k + 1, \qquad j = 1\ldots L-1,\; k = 0\ldots S-1 .
+\end{equation}
+Polar angle (from the slice axis) and azimuth, exactly as in the sequence:
+\begin{equation}
+  \theta_n =
+  \begin{cases}
+    \dfrac{\pi}{2}\sqrt{\dfrac{2n}{N}} & n \le N/2,\\[2ex]
+    \pi - \dfrac{\pi}{2}\sqrt{\dfrac{2(N-n)}{N}} & n > N/2,
+  \end{cases}
+  \qquad
+  \varphi_n = n\,\varphi_{\mathrm{GA}},\quad
+  \varphi_{\mathrm{GA}} = 2\pi - \frac{2\pi}{\phi} = \pi(3-\sqrt5) \approx 137.51^\circ ,
+\end{equation}
+with $\phi=(1+\sqrt5)/2$. The sequence turns $(\varphi,\theta)$ into the
+readout direction in the logical frame (read, phase, slice):
+\begin{equation}
+  \mathbf d_n = (\cos\varphi_n\sin\theta_n,\; \sin\varphi_n\sin\theta_n,\; \cos\theta_n).
+\end{equation}
+Each shot therefore starts at the navigator (north pole) and runs from
+$\theta\approx 15^\circ$ to $\theta\approx 165^\circ$ (south pole); consecutive
+shots are rotated by $137.5^\circ$ about the slice axis.
+For 2D radial scans the rule is $\mathbf d = (\cos\alpha, \sin\alpha, 0)$ with
+$\alpha = \texttt{Lin}\cdot 111.25^\circ$.
+
+\subsection{Sample positions in k-space}
+Sample $m$ of spoke $n$ lies $c = m - \texttt{CenterCol}$ steps from $k=0$:
+\begin{equation}
+  \mathbf k_{n,m} = \frac{c}{o_s\,\mathrm{FOV}}\,\mathbf d_n .
+\end{equation}
+For an image matrix $M$ (per axis) on the same FOV, the NUFFT frequency is
+\begin{equation}
+  \boldsymbol\omega_{n,m} = 2\pi\,\mathbf k_{n,m}\,\frac{\mathrm{FOV}}{M}
+  = \frac{2\pi\,c}{o_s M}\,\mathbf d_n .
+\end{equation}
+Only samples inside the sphere inscribed in the grid band are kept,
+$\lVert\boldsymbol\omega\rVert<\pi$, i.e.\ $|c| < o_s M/2$. A matrix smaller
+than the base resolution therefore drops the outer samples (lower resolution,
+same FOV); the voxel size is $\mathrm{FOV}/M$.
+
+\subsection{Inversion-recovery sign}\label{sec:ir}
+Each shot follows a non-selective inversion: the magnetization is negative for
+the first readouts and positive for the last ones (test scan: sign change
+between $j=17$ and $j=18$, Fig.~\ref{fig:checks}a). With the double
+phyllotaxis, early readouts (north) and late readouts (south) sample the same
+lines through $k=0$ and would cancel. For every position $j$ the sign is
+measured from the coil-combined $k\approx0$ samples relative to the last
+readout of the same shot:
+\begin{equation}
+  \sigma_j = \operatorname{sign}\,\mathrm{Re}\sum_{k}\sum_{c}
+  \bar s_{(k,j),c}\;\bar s^{\,*}_{(k,L-1),c},
+  \qquad \bar s = \text{mean of the 13 samples around } \texttt{CenterCol},
+\end{equation}
+and every spoke at position $j$ is multiplied by $\sigma_j$. This is an
+approximation: a vial whose T1 nulls at another time keeps a sign error over
+the readouts between the two nulls.
+
+\subsection{Density compensation}
+Radial samples are denser near $k=0$ (density $\propto |c|^{-(d-1)}$,
+$d=3$ here). Each sample gets
+\begin{equation}
+  w_{n,m} = \frac{\max(|c|,\tfrac12)^{\,d-1}}{N_{\mathrm{spokes}}(c)} ,
+\end{equation}
+where $N_{\mathrm{spokes}}(c)$ is the number of spokes kept at radius $c$
+(constant for NUFFT, varying for KWIC).
+
+\subsection{Adjoint NUFFT and coil combination}
+For every coil, an adjoint (type~1) NUFFT gives, with cuFINUFFT on a CUDA GPU
+or FINUFFT on the CPU (single precision, exponential-of-semicircle kernel):
+\begin{equation}
+  x_c(\mathbf r) = \sum_{n,m} w_{n,m}\,\sigma_{j(n)}\, s_{n,c}(m)\;
+  e^{\,i\,\boldsymbol\omega_{n,m}\cdot\mathbf r},
+\end{equation}
+and the magnitude image is the root sum of squares
+$I(\mathbf r) = \big(\sum_c |x_c(\mathbf r)|^2\big)^{1/2}$.
+Coils are processed one at a time to bound the memory.
+
+\subsection{KWIC (optional)}
+KWIC divides k-space into $n_s$ shells of radius $r = |c|_{\max}/n_s$; shell
+$s$ keeps, in every shot, the $2s+1$ readouts around the middle of the shot:
+\begin{equation}
+  \bigl| j - \lfloor (L_k-1)/2 \rfloor \bigr| \le s, \qquad
+  s = \mathrm{clip}\bigl(\lceil |c|/r \rceil, 1, n_s\bigr).
+\end{equation}
+Note that with the double phyllotaxis the middle of every shot is near the
+equator ($\theta\approx 90^\circ$), so the central shells come from equatorial
+spokes only.
+
+\section{How the assumptions were checked on the test scan}
+
+\begin{enumerate}
+\item \textbf{Echo centre.} The echo maximum is at sample 256
+  (= \texttt{CenterCol}) on average; its shift with the spoke direction is
+  below 0.5 oversampled sample (gradient delays negligible, A5).
+\item \textbf{Navigator (A3).} The magnitude projections
+  $|\mathcal F^{-1}_m s|$ of the first readouts of all 267 shots are identical
+  (correlation 0.9999), those of readouts 1 and 2 nearly so (0.90, 0.79): every
+  shot starts at the same pole.
+\item \textbf{Azimuth step (A1, A2).} For a fixed position $j$, the centroid of
+  the projection oscillates from shot to shot at
+  $102/267$ cycles, i.e.\ $137.53^\circ$ per shot $=\varphi_{\mathrm{GA}}$.
+\item \textbf{Projection moments.} The centroid of every projection must equal
+  $\mathbf d_n\cdot\mathbf r_{\mathrm{cm}}$ (centre of mass). The double
+  phyllotaxis fits with $R^2=0.97$; a hemisphere spiral or a sequential
+  numbering fit far worse ($R^2\le 0.93$ and $\approx 0$).
+\item \textbf{2D cuts (Fig.~\ref{fig:checks}b, c).} Spokes lying in one plane
+  give the projection of the object perpendicular to that plane. Equatorial
+  and vertical planes both give the phantom (box and 3$\times$3 vials), with
+  magnitude back-projection and with the complex NUFFT.
+\item \textbf{Source code (A1).} The trajectory and gradient code of
+  CBO\_BEAT\_radial and the protocol values (\texttt{alFree[7]=1},
+  \texttt{alFree[8]=4}, 33 segments, 267 shots, self-navigation on) give
+  exactly the equations of Section~\ref{sec:traj}.
+\end{enumerate}
+
+\noindent A bug was found on the way: keeping samples with
+$|\omega_x|,|\omega_y|,|\omega_z|<\pi$ (a cube) instead of
+$\lVert\boldsymbol\omega\rVert<\pi$ (a sphere) kept up to $\sqrt3$ times longer
+spokes along the diagonals. These corner samples carry the largest weight
+$|c|^2$ and only exist for some directions; they turned the 3D image into
+noise although every 2D cut was correct.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.32\linewidth]{figures/ir_k0.png}\hfill
+\includegraphics[width=0.32\linewidth]{figures/fbp_equator.png}\hfill
+\includegraphics[width=0.32\linewidth]{figures/meridian.png}
+\caption{Checks on the test scan. (a) $|k_0|$ and phase along the shot:
+inversion recovery, null between readouts 17 and 18. (b) Equatorial spokes,
+filtered back-projection of the magnitude projections (projection along the
+slice axis). (c) Vertical plane, complex 2D NUFFT (side view).}
+\label{fig:checks}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/nufft_128.png}
+\caption{3D NUFFT of the test scan, $128^3$, 21 coils, voxel 2.34\,mm,
+central slices through the phantom.}
+\label{fig:result}
+\end{figure}
+
+\section{How to run}
+
+In WSL (fedora41), environment \texttt{RecoTwix}, installed from the
+repository with \texttt{pip install -e ".[all]"}:
+\begin{lstlisting}[language=bash]
+conda activate RecoTwix
+mrtwix-reconstruct meas_MID00025_FID09247_CBO_BEAT_radial_reg800.dat \
+    --method NUFFT --nufft-shape 128 128 128 -o out/
+# KWIC, full resolution (256^3), GPU forced:
+mrtwix-reconstruct scan.dat --method KWIC --kwic-shells 10 \
+    --nufft-device cuda -o out/
+\end{lstlisting}
+Python:
+\begin{lstlisting}[language=python]
+from MRTwinReconstructCoreLib import MRTwinReconstructLogic
+image, kspace, _ = MRTwinReconstructLogic().runReconstruction(
+    "scan.dat", "NUFFT", nufft_shape=(128, 128, 128))   # SimpleITK images
+\end{lstlisting}
+Outputs: \texttt{<name>\_NUFFT\_image.nii.gz} (RSS magnitude, voxel
+FOV$/M$, centred on the origin) and the Cartesian spectrum of the coil images.
+The default matrix is the base resolution ($256^3$). On the test scan (21
+coils, 8811 spokes) the NUFFT takes 3\,s at $128^3$ and 12\,s at $256^3$ with
+FINUFFT on a laptop CPU, and 11\,s at $256^3$ with cuFINUFFT on its GPU
+(RTX~2000 Ada); the two agree to $10^{-4}$. The GPU is used by default when
+PyTorch sees one and cuFINUFFT is installed; \texttt{--nufft-device cpu}
+forces the CPU. (The former \texttt{torchkbnufft} engine gave the same image
+but took 6\,min at $128^3$.)
+
+\section{Limitations}
+\begin{itemize}
+\item The CBO\_BEAT rule is applied to every 3D radial scan without checking
+  \texttt{alFree[7..8]}; other trajectory choices (Archimedean, Rosetta,
+  golden means, WASP) or other sequences reconstruct wrongly without error.
+\item One sign per position in the shot for inversion recovery; a single image
+  mixes inversion times 210--425\,ms (T1-weighting varies over k-space).
+\item No navigator-based motion correction, no gradient-delay correction,
+  analytic density compensation, magnitude RSS only.
+\item One image per file (no cine, repetitions, echoes or slices).
+\end{itemize}
+
+\end{document}
